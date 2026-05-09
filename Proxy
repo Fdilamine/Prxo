@@ -1,0 +1,185 @@
+import requests
+import telebot
+import threading
+import re
+import os
+import time
+import json
+from telebot import types
+from concurrent.futures import ThreadPoolExecutor
+from requests.adapters import HTTPAdapter
+
+# --- البيانات الأساسية ---
+BOT_TOKEN = "8596832331:AAGsxeua7YyTfBoM5U0Ux5X1LXFL0q0ryHY"
+USER_ID = "6857300761"
+DEFAULT_TARGET = "http://dksipi.com:80"
+
+bot = telebot.TeleBot(BOT_TOKEN)
+
+class UltimateHunter:
+    def __init__(self):
+        self.is_running = False
+        self.good_proxies = []
+        self.target_count = 0
+        self.proxy_type = "all"
+        self.target_site = DEFAULT_TARGET
+        self.lock = threading.Lock()
+        
+        # ميزات إضافية
+        self.blacklisted_proxies = set()
+        self.stats = {"checked": 0, "alive": 0, "dead": 0}
+        self.session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=100, pool_maxsize=100)
+        self.session.mount("http://", adapter)
+        self.session.mount("https://", adapter)
+
+    def fetch_raw(self):
+        """جلب من مصادر متنوعة وعالمية"""
+        sources = [
+            "https://api.proxyscrape.com/v2/?request=getproxies&protocol=all&timeout=10000&country=all",
+            "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
+            "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks4.txt",
+            "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt",
+            "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/all.txt"
+        ]
+        raw = set()
+        for s in sources:
+            try:
+                r = requests.get(s, timeout=8)
+                raw.update(re.findall(r"(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}", r.text))
+            except: continue
+        return list(raw)
+
+    def get_geo_info(self, ip):
+        """ميزة إضافية: جلب معلومات الدولة"""
+        try:
+            res = requests.get(f"http://ip-api.com/json/{ip.split(':')[0]}", timeout=2).json()
+            return res.get("countryCode", "??"), res.get("as", "Unknown")
+        except: return "??", "Unknown"
+
+    def check_logic(self, proxy):
+        if not self.is_running or len(self.good_proxies) >= self.target_count:
+            return
+
+        if proxy in self.blacklisted_proxies: return
+
+        protos = ["socks5", "socks4", "http"] if self.proxy_type == "all" else [self.proxy_type]
+        
+        for p in protos:
+            config = {"http": f"{p}://{proxy}", "https": f"{p}://{proxy}"}
+            if "socks" in p:
+                config = {"http": f"{p}h://{proxy}", "https": f"{p}h://{proxy}"}
+            
+            try:
+                # الفحص الآن يتم على الموقع المستهدف مباشرة لضمان العمل
+                start = time.time()
+                r = self.session.get(self.target_site, proxies=config, timeout=4)
+                if r.status_code == 200:
+                    latency = round((time.time() - start) * 1000)
+                    country, isp = self.get_geo_info(proxy)
+                    
+                    with self.lock:
+                        if len(self.good_proxies) < self.target_count:
+                            self.good_proxies.append({
+                                "proxy": f"{proxy} | {p}",
+                                "info": f"📍 {country} | ⚡ {latency}ms | 🏢 {isp}"
+                            })
+                            self.stats["alive"] += 1
+                            self.blacklisted_proxies.add(proxy) # إضافة للبلاك ليست لعدم التكرار
+                    return
+            except: 
+                continue
+        self.stats["dead"] += 1
+
+    def finish_and_send(self):
+        if not self.good_proxies:
+            bot.send_message(USER_ID, "❌ لم يتم العثور على بروكسيات شغالة بهذا النوع حالياً.")
+            self.is_running = False
+            return
+
+        filename = f"Professional_Proxies_{int(time.time())}.txt"
+        with open(filename, "w", encoding="utf-8") as f:
+            f.write(f"--- Xtreme Professional Proxy List ---\n")
+            f.write(f"Target: {self.target_site}\n")
+            f.write(f"Count: {len(self.good_proxies)}\n\n")
+            for item in self.good_proxies:
+                f.write(f"{item['proxy']} --> {item['info']}\n")
+        
+        with open(filename, "rb") as doc:
+            bot.send_document(USER_ID, doc, caption=f"✅ تم الإنجاز!\n🎯 النوع: {self.proxy_type}\n📊 فحصنا: {self.stats['dead']+self.stats['alive']}\n🔥 الشغالة: {len(self.good_proxies)}")
+        
+        os.remove(filename)
+        self.is_running = False
+        # حفظ الإحصائيات أو تصفيرها للمرة القادمة
+        self.stats = {"checked": 0, "alive": 0, "dead": 0}
+
+hunter = UltimateHunter()
+
+# --- الكيبورد ---
+def main_menu():
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    markup.add(types.KeyboardButton("🚀 صيد مخصص (Advanced)"))
+    markup.add(types.KeyboardButton("⚙️ إعدادات الموقع"), types.KeyboardButton("📊 إحصائيات"))
+    markup.add(types.KeyboardButton("🛑 إيقاف النظام"))
+    return markup
+
+@bot.message_handler(commands=['start'])
+def start(message):
+    if str(message.chat.id) == USER_ID:
+        bot.send_message(USER_ID, "🔥 أهلاً بك في نظام Xtreme v4.0 المطور\nكل الميزات مفعلة الآن.", reply_markup=main_menu())
+
+@bot.message_handler(func=lambda m: m.text == "🚀 صيد مخصص (Advanced)")
+def advanced_ask(message):
+    markup = types.InlineKeyboardMarkup()
+    markup.row(types.InlineKeyboardButton("HTTP", callback_data="set_http"),
+               types.InlineKeyboardButton("SOCKS4", callback_data="set_socks4"))
+    markup.row(types.InlineKeyboardButton("SOCKS5", callback_data="set_socks5"),
+               types.InlineKeyboardButton("MIX (الكل)", callback_data="set_all"))
+    bot.send_message(USER_ID, "اختر النوع لتبدأ الفحص الاحترافي:", reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("set_"))
+def handle_set(call):
+    hunter.proxy_type = call.data.split("_")[1]
+    msg = bot.send_message(USER_ID, f"كم عدد البروكسيات التي تريد استخراجها؟ (1 - 500)")
+    bot.register_next_step_handler(msg, process_final)
+
+def process_final(message):
+    try:
+        hunter.target_count = int(message.text)
+        hunter.is_running = True
+        hunter.good_proxies = []
+        bot.send_message(USER_ID, f"⏳ جاري العمل.. فحص {hunter.target_count} بروكسي على {hunter.target_site}...")
+        
+        def start_thread():
+            raw = hunter.fetch_raw()
+            with ThreadPoolExecutor(max_workers=70) as executor:
+                executor.map(hunter.check_logic, raw)
+            hunter.finish_and_send()
+        
+        threading.Thread(target=start_thread).start()
+    except: bot.send_message(USER_ID, "❌ أرسل رقماً صحيحاً!")
+
+@bot.message_handler(func=lambda m: m.text == "⚙️ إعدادات الموقع")
+def set_site(message):
+    msg = bot.send_message(USER_ID, "أرسل رابط الموقع الذي تريد فحص البروكسيات عليه (مثلاً http://google.com):")
+    bot.register_next_step_handler(msg, save_site)
+
+def save_site(message):
+    hunter.target_site = message.text
+    bot.send_message(USER_ID, f"✅ تم تحديث موقع الفحص إلى: {hunter.target_site}")
+
+@bot.message_handler(func=lambda m: m.text == "📊 إحصائيات")
+def get_stats(message):
+    msg = (f"📈 **إحصائيات الجلسة:**\n\n"
+           f"✅ شغالة: {hunter.stats['alive']}\n"
+           f"❌ ميتة: {hunter.stats['dead']}\n"
+           f"🚫 المحظورة (Blacklist): {len(hunter.blacklisted_proxies)}\n"
+           f"🌐 الموقع الحالي: {hunter.target_site}")
+    bot.send_message(USER_ID, msg)
+
+@bot.message_handler(func=lambda m: m.text == "🛑 إيقاف النظام")
+def stop_sys(message):
+    hunter.is_running = False
+    bot.send_message(USER_ID, "🛑 تم الإيقاف.")
+
+bot.infinity_polling()
